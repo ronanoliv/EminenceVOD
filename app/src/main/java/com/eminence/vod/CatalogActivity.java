@@ -86,6 +86,11 @@ public final class CatalogActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         preferences = getSharedPreferences("eminence_catalog", MODE_PRIVATE);
+        if (preferences.getString(TOKEN, "").isEmpty()) {
+            PlaybackSource.SWEETFOX.open(this, true);
+            finish();
+            return;
+        }
         readList();
         if (state != null) {
             section = Section.valueOf(state.getString("section", Section.MOVIES.name()));
