@@ -37,6 +37,23 @@ public final class MainActivity extends Activity {
     private static final String AUTOPLAY_STATE =
             "if (location.origin === 'https://dulo.mov' && window.__eminenceEpisodeAutoplay) "
                     + "window.__eminenceEpisodeAutoplay.active = ";
+    private static final String SWEETFOX_MOVIE_AUTOPLAY = """
+            (() => {
+                if (window.__eminenceMovieAutoplay) return;
+                const attempted = new WeakMap();
+                function start(video) {
+                    if (!/^#watch\\/movie\\/\\d+(?:\\?|$)/.test(location.hash) ||
+                        !(video instanceof HTMLVideoElement) || video.id !== 'watch-video' ||
+                        !video.currentSrc || attempted.get(video) === video.currentSrc) return;
+                    attempted.set(video, video.currentSrc);
+                    if (video.paused && video.currentTime === 0) video.play().catch(() => {});
+                }
+                window.__eminenceMovieAutoplay = true;
+                document.addEventListener('loadeddata', event => start(event.target), true);
+                const video = document.getElementById('watch-video');
+                if (video && video.readyState >= 2) start(video);
+            })();
+            """;
     private static final int GOLD = 0xffe6b95d;
     private static final int FILL = FrameLayout.LayoutParams.MATCH_PARENT;
 
@@ -128,19 +145,18 @@ public final class MainActivity extends Activity {
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
                 // Also guard top-level navigations on older WebViews and form submissions.
                 if (url != null && !source.allows(Uri.parse(url))) view.stopLoading();
+                updatePlaybackGesture(view, url);
             }
 
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-                Uri address = url == null ? Uri.EMPTY : Uri.parse(url);
-                String path = address.getPath();
-                boolean episode = source == PlaybackSource.DULO && source.allows(address)
-                        && path != null && path.matches("/watch/tv/[0-9]+/?");
-                view.getSettings().setMediaPlaybackRequiresUserGesture(!episode);
+                updatePlaybackGesture(view, url);
+                installSweetfoxAutoplay(view, url);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                installSweetfoxAutoplay(view, url);
                 if (episodeAutoplayScript != null && url != null && "dulo.mov".equals(Uri.parse(url).getHost())) {
                     view.evaluateJavascript(episodeAutoplayScript + "\n" + AUTOPLAY_STATE + resumed + ";", null);
                 }
@@ -189,6 +205,26 @@ public final class MainActivity extends Activity {
         });
         root.addView(web, new FrameLayout.LayoutParams(FILL, FILL));
         web.requestFocus();
+    }
+
+    private void updatePlaybackGesture(WebView view, String url) {
+        Uri address = url == null ? Uri.EMPTY : Uri.parse(url);
+        String path = address.getPath();
+        boolean duloPlayer = source == PlaybackSource.DULO && source.allows(address)
+                && path != null && path.matches("/watch/(movie|tv)/[0-9]+/?");
+        view.getSettings().setMediaPlaybackRequiresUserGesture(!duloPlayer && !isSweetfoxMovie(address));
+    }
+
+    private boolean isSweetfoxMovie(Uri address) {
+        String fragment = address.getFragment();
+        return source == PlaybackSource.SWEETFOX && source.allows(address)
+                && fragment != null && fragment.matches("watch/movie/[0-9]+(?:\\?.*)?");
+    }
+
+    private void installSweetfoxAutoplay(WebView view, String url) {
+        if (url != null && isSweetfoxMovie(Uri.parse(url))) {
+            view.evaluateJavascript(SWEETFOX_MOVIE_AUTOPLAY, null);
+        }
     }
 
     private String loadEpisodeAutoplayScript() {

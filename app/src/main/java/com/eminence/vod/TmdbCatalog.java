@@ -3,12 +3,14 @@ package com.eminence.vod;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.net.http.HttpResponseCache;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -25,6 +27,7 @@ final class TmdbCatalog {
     private static final String API = "https://api.themoviedb.org/3/";
     private static final String IMAGES = "https://image.tmdb.org/t/p/";
     private static final int MAX_PAGE = 500;
+    private static boolean imageCacheInitialized;
 
     static Page browse(String type, String query, boolean newest, int page, String token)
             throws IOException, JSONException {
@@ -48,6 +51,7 @@ final class TmdbCatalog {
         boolean apiKey = token.matches("[A-Fa-f0-9]{32}");
         if (apiKey) url.appendQueryParameter("api_key", token);
         HttpURLConnection connection = connect(url.build().toString());
+        connection.setUseCaches(false);
         if (!apiKey) connection.setRequestProperty("Authorization", "Bearer " + token);
         connection.setRequestProperty("Accept", "application/json");
         try {
@@ -78,7 +82,7 @@ final class TmdbCatalog {
             if (id <= 0 || name.trim().isEmpty()) continue;
             String date = field(item, type.equals("movie") ? "release_date" : "first_air_date");
             titles.add(new Title(type, id, name, date.length() >= 4 ? date.substring(0, 4) : "",
-                    field(item, "overview"), field(item, "poster_path")));
+                    field(item, "overview"), field(item, "poster_path"), field(item, "backdrop_path")));
         }
         return titles;
     }
@@ -87,15 +91,34 @@ final class TmdbCatalog {
         return object.isNull(key) ? "" : object.optString(key, "");
     }
 
-    static String imageUrl(String path) {
+    static String imageUrl(String path, boolean backdrop) {
         if (!path.matches("/[A-Za-z0-9_-]+\\.(jpg|jpeg|png|webp)")) return "";
-        return IMAGES + "w342" + path;
+        return IMAGES + (backdrop ? "w300" : "w342") + path;
     }
 
-    static Bitmap image(String url) throws IOException {
+    private static synchronized void initializeImageCache(File cacheDir) {
+        if (imageCacheInitialized) return;
+        try {
+            HttpResponseCache.install(new File(cacheDir, "tmdb-artwork"), 32L * 1024 * 1024);
+        } catch (IOException ignored) {
+            // Artwork can still load when the disk cache is unavailable.
+        }
+        imageCacheInitialized = true;
+    }
+
+    static Bitmap image(String url, File cacheDir) throws IOException {
+        initializeImageCache(cacheDir);
         HttpURLConnection connection = connect(url);
-        try (InputStream input = connection.getInputStream()) {
-            return BitmapFactory.decodeStream(input);
+        connection.setInstanceFollowRedirects(true);
+        connection.setConnectTimeout(3000);
+        connection.setReadTimeout(5000);
+        try {
+            int status = connection.getResponseCode();
+            if (status == 408 || status >= 500) throw new IOException("Artwork HTTP " + status);
+            if (status != 200) return null;
+            try (InputStream input = connection.getInputStream()) {
+                return BitmapFactory.decodeStream(input);
+            }
         } finally {
             connection.disconnect();
         }
@@ -128,14 +151,16 @@ final class TmdbCatalog {
         final String year;
         final String overview;
         final String poster;
+        final String backdrop;
 
-        Title(String type, int id, String name, String year, String overview, String poster) {
+        Title(String type, int id, String name, String year, String overview, String poster, String backdrop) {
             this.type = type;
             this.id = id;
             this.name = name;
             this.year = year;
             this.overview = overview;
             this.poster = poster;
+            this.backdrop = backdrop;
         }
 
         String key() {
@@ -149,12 +174,14 @@ final class TmdbCatalog {
 
         JSONObject toJson() throws JSONException {
             return new JSONObject().put("type", type).put("id", id).put("name", name)
-                    .put("year", year).put("overview", overview).put("poster", poster);
+                    .put("year", year).put("overview", overview).put("poster", poster)
+                    .put("backdrop", backdrop);
         }
 
         static Title fromJson(JSONObject object) throws JSONException {
             return new Title(object.getString("type"), object.getInt("id"), object.getString("name"),
-                    object.getString("year"), object.getString("overview"), object.getString("poster"));
+                    object.getString("year"), object.getString("overview"), field(object, "poster"),
+                    field(object, "backdrop"));
         }
     }
 }

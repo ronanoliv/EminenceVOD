@@ -29,6 +29,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 
 import java.io.IOException;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -56,7 +57,7 @@ public final class CatalogActivity extends Activity {
     private final LinkedHashMap<String, Title> saved = new LinkedHashMap<>();
     private SharedPreferences preferences;
     private Future<?> refresh;
-    private int loadVersion;
+    private volatile int loadVersion;
     private enum Section {
         MOVIES("movie", "Movies"), SHOWS("tv", "TV Shows"), SAVED("", "My List");
 
@@ -291,7 +292,7 @@ public final class CatalogActivity extends Activity {
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         poster.setImageResource(R.drawable.eminence_logo);
         card.addView(poster, new LinearLayout.LayoutParams(MATCH, dp(151)));
-        loadImage(poster, title.poster);
+        loadImage(poster, title);
         TextView caption = text(title.name, 14, Color.WHITE, true);
         caption.setPadding(dp(5), dp(6), dp(4), dp(3));
         caption.setMaxLines(2);
@@ -425,26 +426,43 @@ public final class CatalogActivity extends Activity {
         }
     }
 
-    private void loadImage(ImageView view, String path) {
-        String url = TmdbCatalog.imageUrl(path);
-        if (url.isEmpty()) return;
-        Bitmap cached = artwork.get(url);
+    private void loadImage(ImageView view, Title title) {
+        String posterUrl = TmdbCatalog.imageUrl(title.poster, false);
+        String backdropUrl = TmdbCatalog.imageUrl(title.backdrop, true);
+        if (posterUrl.isEmpty() && backdropUrl.isEmpty()) return;
+        Bitmap cached = artwork.get(posterUrl.isEmpty() ? backdropUrl : posterUrl);
         if (cached != null) {
             view.setImageBitmap(cached);
             return;
         }
+        int version = loadVersion;
+        File cacheDir = getCacheDir();
         images.submit(() -> {
-            try {
-                Bitmap image = TmdbCatalog.image(url);
-                if (image == null) return;
-                artwork.put(url, image);
-                runOnUiThread(() -> {
-                    if (!isDestroyed() && view.isAttachedToWindow()) view.setImageBitmap(image);
-                });
-            } catch (IOException ignored) {
-                // The Eminence artwork remains in place if a poster is unavailable.
-            }
+            if (version != loadVersion) return;
+            Bitmap poster = fetchArtwork(posterUrl, cacheDir, version);
+            Bitmap image = poster != null ? poster : fetchArtwork(backdropUrl, cacheDir, version);
+            if (image == null) return;
+            runOnUiThread(() -> {
+                if (isCurrent(version)) view.setImageBitmap(image);
+            });
         });
+    }
+
+    private Bitmap fetchArtwork(String url, File cacheDir, int version) {
+        if (url.isEmpty()) return null;
+        Bitmap cached = artwork.get(url);
+        if (cached != null) return cached;
+        for (int attempt = 0; attempt < 2 && version == loadVersion
+                && !Thread.currentThread().isInterrupted(); attempt++) {
+            try {
+                Bitmap image = TmdbCatalog.image(url, cacheDir);
+                if (image != null) artwork.put(url, image);
+                return image;
+            } catch (IOException ignored) {
+                // Retry a failed connection once before trying the backdrop.
+            }
+        }
+        return null;
     }
 
     private Button button(String label, Runnable action) {
